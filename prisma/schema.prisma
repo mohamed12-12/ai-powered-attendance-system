@@ -1,0 +1,394 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  HR_MANAGER
+  HR_STAFF
+  VIEWER
+}
+
+enum UploadBatchStatus {
+  UPLOADED
+  VALIDATING
+  NEEDS_MAPPING
+  READY_TO_PROCESS
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+enum UnknownFingerprintStatus {
+  UNRESOLVED
+  MAPPED
+  IGNORED
+}
+
+enum ProcessingRunStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+enum ProcessingRunTriggerType {
+  UPLOAD
+  REPROCESS
+  MANUAL_MAPPING
+  POLICY_CHANGE
+}
+
+enum ProcessingErrorType {
+  INVALID_FILE_TYPE
+  INVALID_ROW_FORMAT
+  INVALID_TIMESTAMP
+  INVALID_PUNCH_TYPE
+  MISSING_REQUIRED_FIELD
+  UNKNOWN_FINGERPRINT
+  DUPLICATE_PUNCH
+  SYSTEM_ERROR
+}
+
+enum UploadRowErrorType {
+  INVALID_FILE_TYPE
+  INVALID_ROW_FORMAT
+  INVALID_TIMESTAMP
+  INVALID_PUNCH_TYPE
+  MISSING_REQUIRED_FIELD
+  UNKNOWN_FINGERPRINT
+  DUPLICATE_PUNCH
+}
+
+enum AttendanceAdjustmentType {
+  MANUAL_CHECK_IN
+  MANUAL_CHECK_OUT
+  EXCUSED_SHORTAGE
+  APPROVED_OVERTIME
+  COMMENT_ONLY
+}
+
+enum DailyAttendanceStatus {
+  MISSING_CHECK_IN
+  MISSING_CHECK_OUT
+  SHORTAGE
+  COMPLETE
+  OVERTIME
+  WEEKEND
+  HOLIDAY
+  NOT_PROCESSED
+}
+
+model User {
+  id          String   @id @default(uuid()) @db.Uuid
+  email       String   @unique
+  displayName String?  @map("display_name")
+  role        UserRole @default(HR_STAFF)
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  uploadedBatches        UploadBatch[]
+  triggeredProcessingRuns ProcessingRun[]
+  createdAdjustments     AttendanceAdjustment[] @relation("attendance_adjustment_created_by")
+  approvedAdjustments    AttendanceAdjustment[] @relation("attendance_adjustment_approved_by")
+  mappedFingerprintMappings EmployeeFingerprintMapping[] @relation("employee_fingerprint_mapping_mapped_by")
+  auditLogs              AuditLog[]
+  systemSettingsUpdated  SystemSetting[]
+
+  @@map("users")
+}
+
+model Department {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String   @unique
+  code      String?  @unique
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  employees Employee[]
+
+  @@map("departments")
+}
+
+model Device {
+  id         String   @id @default(uuid()) @db.Uuid
+  deviceCode String   @unique @map("device_code")
+  name       String
+  location   String?
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  rawPunches RawPunch[]
+
+  @@map("devices")
+}
+
+model Employee {
+  id            String    @id @default(uuid()) @db.Uuid
+  fingerprintId String?   @unique @map("fingerprint_id")
+  departmentId  String?   @db.Uuid @map("department_id")
+  name          String
+  jobTitle      String?   @map("job_title")
+  hireDate      DateTime? @db.Date @map("hire_date")
+  isActive      Boolean   @default(true) @map("is_active")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  department              Department?             @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  fingerprintMappings     EmployeeFingerprintMapping[]
+  unknownFingerprints     UnknownFingerprint[]
+  attendanceAdjustments   AttendanceAdjustment[]
+  dailyAttendances        DailyAttendance[]
+
+  @@index([departmentId])
+  @@map("employees")
+}
+
+model UploadBatch {
+  id            String            @id @default(uuid()) @db.Uuid
+  fileName      String            @map("file_name")
+  fileType      String            @map("file_type")
+  uploadedById  String?           @db.Uuid @map("uploaded_by")
+  status        UploadBatchStatus @default(UPLOADED)
+  totalRows     Int               @default(0) @map("total_rows")
+  validRows     Int               @default(0) @map("valid_rows")
+  errorRows     Int               @default(0) @map("error_rows")
+  duplicateRows Int               @default(0) @map("duplicate_rows")
+  createdAt     DateTime          @default(now()) @map("created_at")
+  updatedAt     DateTime          @updatedAt @map("updated_at")
+  completedAt   DateTime?         @map("completed_at")
+
+  uploadedBy     User?             @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+  rawPunches     RawPunch[]
+  rowErrors      UploadRowError[]
+  processingRuns ProcessingRun[]
+  processingErrors ProcessingError[]
+  dailyAttendances DailyAttendance[]
+
+  @@index([status])
+  @@index([uploadedById])
+  @@map("upload_batches")
+}
+
+model RawPunch {
+  id            String   @id @default(uuid()) @db.Uuid
+  batchId       String   @db.Uuid @map("batch_id")
+  fingerprintId String   @map("fingerprint_id")
+  timestamp     DateTime @db.Timestamp(3)
+  punchType     Int      @db.SmallInt @map("punch_type")
+  deviceId      String?  @db.Uuid @map("device_id")
+  sourceHash    String   @unique @map("source_hash")
+  isDuplicate   Boolean  @default(false) @map("is_duplicate")
+  rawData       Json     @db.JsonB @map("raw_data")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  batch  UploadBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  device Device?     @relation(fields: [deviceId], references: [id], onDelete: SetNull)
+
+  @@index([batchId])
+  @@index([fingerprintId, timestamp])
+  @@index([timestamp])
+  @@index([deviceId])
+  @@map("raw_punches")
+}
+
+model DailyAttendance {
+  id               String               @id @default(uuid()) @db.Uuid
+  employeeId       String               @db.Uuid @map("employee_id")
+  batchId          String?              @db.Uuid @map("batch_id")
+  processingRunId  String?              @db.Uuid @map("processing_run_id")
+  attendanceDate   DateTime             @db.Date @map("attendance_date")
+  checkIn          DateTime?            @map("check_in")
+  checkOut         DateTime?            @map("check_out")
+  workedMinutes    Int                  @default(0) @map("worked_minutes")
+  requiredMinutes  Int                  @default(480) @map("required_minutes")
+  shortageMinutes  Int                  @default(0) @map("shortage_minutes")
+  overtimeMinutes  Int                  @default(0) @map("overtime_minutes")
+  status           DailyAttendanceStatus @default(NOT_PROCESSED)
+  createdAt        DateTime             @default(now()) @map("created_at")
+  updatedAt        DateTime             @updatedAt @map("updated_at")
+
+  employee      Employee      @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  batch         UploadBatch?   @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  processingRun ProcessingRun? @relation(fields: [processingRunId], references: [id], onDelete: SetNull)
+
+  @@unique([employeeId, attendanceDate])
+  @@index([batchId])
+  @@index([processingRunId])
+  @@index([attendanceDate])
+  @@map("daily_attendance")
+}
+
+model UnknownFingerprint {
+  id              String                  @id @default(uuid()) @db.Uuid
+  fingerprintId   String                  @unique @map("fingerprint_id")
+  firstSeenAt     DateTime                @map("first_seen_at")
+  lastSeenAt      DateTime                @map("last_seen_at")
+  status          UnknownFingerprintStatus @default(UNRESOLVED)
+  mappedEmployeeId String?                @db.Uuid @map("mapped_employee_id")
+  createdAt       DateTime                @default(now()) @map("created_at")
+  updatedAt       DateTime                @updatedAt @map("updated_at")
+  resolvedAt      DateTime?               @map("resolved_at")
+
+  mappedEmployee Employee? @relation(fields: [mappedEmployeeId], references: [id], onDelete: SetNull)
+  fingerprintMapping EmployeeFingerprintMapping?
+
+  @@index([status])
+  @@map("unknown_fingerprints")
+}
+
+model EmployeeFingerprintMapping {
+  id                 String   @id @default(uuid()) @db.Uuid
+  employeeId         String   @unique @db.Uuid @map("employee_id")
+  fingerprintId      String   @unique @map("fingerprint_id")
+  unknownFingerprintId String? @unique @db.Uuid @map("unknown_fingerprint_id")
+  mappedById         String?  @db.Uuid @map("mapped_by")
+  mappedAt           DateTime @default(now()) @map("mapped_at")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  employee          Employee           @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  unknownFingerprint UnknownFingerprint? @relation(fields: [unknownFingerprintId], references: [id], onDelete: SetNull)
+  mappedBy          User?              @relation("employee_fingerprint_mapping_mapped_by", fields: [mappedById], references: [id], onDelete: SetNull)
+
+  @@index([employeeId])
+  @@index([unknownFingerprintId])
+  @@index([mappedById])
+  @@map("employee_fingerprint_mappings")
+}
+
+model ProcessingRun {
+  id              String                  @id @default(uuid()) @db.Uuid
+  batchId         String?                 @db.Uuid @map("batch_id")
+  triggeredById   String?                 @db.Uuid @map("triggered_by")
+  triggerType     ProcessingRunTriggerType @map("trigger_type")
+  status          ProcessingRunStatus     @default(PENDING)
+  dateFrom        DateTime?               @db.Date @map("date_from")
+  dateTo          DateTime?               @db.Date @map("date_to")
+  startedAt       DateTime?               @map("started_at")
+  completedAt     DateTime?               @map("completed_at")
+  createdAt       DateTime                @default(now()) @map("created_at")
+  updatedAt       DateTime                @updatedAt @map("updated_at")
+
+  batch      UploadBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  triggeredBy User?       @relation(fields: [triggeredById], references: [id], onDelete: SetNull)
+  errors     ProcessingError[]
+  dailyAttendances DailyAttendance[]
+
+  @@index([batchId])
+  @@index([status])
+  @@index([triggerType])
+  @@map("processing_runs")
+}
+
+model ProcessingError {
+  id              String               @id @default(uuid()) @db.Uuid
+  batchId         String?              @db.Uuid @map("batch_id")
+  processingRunId String?              @db.Uuid @map("processing_run_id")
+  rowNumber       Int?                 @map("row_number")
+  fingerprintId   String?              @map("fingerprint_id")
+  errorType       ProcessingErrorType  @map("error_type")
+  message         String
+  rawData         Json?                @db.JsonB @map("raw_data")
+  createdAt       DateTime             @default(now()) @map("created_at")
+
+  batch         UploadBatch?   @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  processingRun ProcessingRun? @relation(fields: [processingRunId], references: [id], onDelete: SetNull)
+
+  @@index([batchId])
+  @@index([processingRunId])
+  @@index([errorType])
+  @@map("processing_errors")
+}
+
+model AttendanceAdjustment {
+  id             String                @id @default(uuid()) @db.Uuid
+  employeeId     String                @db.Uuid @map("employee_id")
+  adjustmentDate DateTime              @db.Date @map("adjustment_date")
+  adjustmentType AttendanceAdjustmentType @map("adjustment_type")
+  minutesDelta   Int?                  @map("minutes_delta")
+  reason         String
+  createdById    String?               @db.Uuid @map("created_by")
+  approvedById   String?               @db.Uuid @map("approved_by")
+  approvedAt     DateTime?             @map("approved_at")
+  createdAt      DateTime              @default(now()) @map("created_at")
+  updatedAt      DateTime              @updatedAt @map("updated_at")
+
+  employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  createdBy  User?    @relation("attendance_adjustment_created_by", fields: [createdById], references: [id], onDelete: SetNull)
+  approvedBy User?    @relation("attendance_adjustment_approved_by", fields: [approvedById], references: [id], onDelete: SetNull)
+
+  @@index([employeeId, adjustmentDate])
+  @@index([createdById])
+  @@index([approvedById])
+  @@map("attendance_adjustments")
+}
+
+model AuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  actorUserId String?  @db.Uuid @map("actor_user_id")
+  action      String
+  entityType  String   @map("entity_type")
+  entityId    String   @map("entity_id")
+  beforeData  Json?    @db.JsonB @map("before_data")
+  afterData   Json?    @db.JsonB @map("after_data")
+  metadata    Json?    @db.JsonB
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  actor User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([actorUserId])
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}
+
+model Holiday {
+  id           String   @id @default(uuid()) @db.Uuid
+  countryCode  String   @map("country_code")
+  holidayName  String   @map("holiday_name")
+  holidayDate  DateTime @db.Date @map("holiday_date")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@unique([countryCode, holidayDate])
+  @@index([countryCode])
+  @@map("holidays")
+}
+
+model SystemSetting {
+  settingKey   String   @id @map("setting_key")
+  settingValue Json     @db.JsonB @map("setting_value")
+  description  String?
+  updatedById  String?  @db.Uuid @map("updated_by")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  updatedBy User? @relation(fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@index([updatedById])
+  @@map("system_settings")
+}
+
+model UploadRowError {
+  id            String            @id @default(uuid()) @db.Uuid
+  batchId       String            @db.Uuid @map("batch_id")
+  rowNumber     Int?              @map("row_number")
+  fingerprintId String?           @map("fingerprint_id")
+  errorType     UploadRowErrorType @map("error_type")
+  message       String
+  rawData       Json?             @db.JsonB @map("raw_data")
+  createdAt     DateTime          @default(now()) @map("created_at")
+
+  batch UploadBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
+
+  @@index([batchId])
+  @@index([errorType])
+  @@map("upload_row_errors")
+}
